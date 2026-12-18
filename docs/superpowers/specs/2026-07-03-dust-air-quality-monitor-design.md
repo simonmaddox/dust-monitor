@@ -186,6 +186,26 @@ species currently has an hourly rule). `state.json` self-cleans on the next run
 (`load_state` rebuilds species state from `RULES.keys`). Reinstating NO₂
 alerting is a one-line `RULES` change if a properly-sited monitor ever exists.
 
+## Breach-only issues (amendment, 2026-12-18)
+
+An issue is opened **only for a limit event**. This replaces the daily digest's
+noteworthy test, under which elevation episodes and data problems also opened issues.
+Between October and December 2026 those produced 12 issues. None of them was a breach:
+they were short evening elevations (peaks 12–27 µg/m³) and network data outages.
+
+- **Limits**: `LIMITS['pm25']` gains `daily: { limit: 25.0, allowed: 18, in_force: false }`,
+  the EU 2030 daily value. The in-force annual limit (25) is about 3.5× Hawcliffe's
+  ~7 µg/m³ annual mean, so it would never fire. The daily value is the practical breach
+  signal. Daily titles and the digest footnote state that it is not in force in the UK.
+  (2021–2026: 0–11 qualifying days a year.)
+- **Episodes and data problems** are still evaluated every run, deduped via `since`,
+  and printed to the Actions log. When a breach digest is posted, they are included as
+  context sections, along with the daily-means table.
+- **Daily dedupe baseline**: on first alert (`last_alerted` null), the baseline is the
+  earlier of two days ago and the start of the report window. A catch-up digest after an
+  outage then evaluates every day in its period, not only the last one.
+- State and `last_digest_day` advance on quiet days as before.
+
 ## History CSV columns (amendment, 2026-07-03)
 
 Columns use **human-readable slugs**, not station numbers: `no2_hawcliffe_rd_mountsorrel`,

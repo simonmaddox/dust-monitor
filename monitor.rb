@@ -36,13 +36,19 @@ module Dust
   # 10 by 2040 (Environmental Targets (England) Regs 2023), no NO2 tightening.
   # See README "What changes in 2030". Update these constants only if UK law
   # changes; the :daily machinery in Limits.check is built and tested for that.
+  # Exception, 18 Dec 2026: PM2.5 :daily is the EU 2030 value, flagged
+  # in_force: false. Since then only limit events open an issue, and the
+  # in-force annual limit (25) sits far above Hawcliffe's ~7 µg/m³ annual mean,
+  # so the daily value is the practical "real breach" signal. Its alerts say
+  # it isn't UK law.
   # The 'no2' entry is dormant (only RULES.keys are alerted — see SPECIES note);
   # it stays here as the documented in-force values and keeps the limit
   # machinery tested against a species with an hourly rule.
   LIMITS = {
     'no2'  => { hourly: { limit: 200.0, allowed: 18 },
                 annual: { limit: 40.0 } },
-    'pm25' => { annual: { limit: 25.0 } }
+    'pm25' => { daily: { limit: 25.0, allowed: 18, in_force: false },
+                annual: { limit: 25.0 } }
   }.freeze
   PLAUSIBLE_MAX = { 'no2' => 1000.0, 'pm25' => 500.0 }.freeze
   DAILY_MIN_HOURS = 18 # 75% data capture, per the directive
@@ -151,7 +157,10 @@ module Dust
       if cfg[:daily]
         means = daily_means(series)
         exc = exceedance_days(means, cfg[:daily][:limit]).select { |d| d < today.to_s }
-        baseline = state['daily']['last_alerted'] || (today - 2).to_s
+        # first-alert baseline reaches back to the start of the report period,
+        # so a catch-up digest after an outage still sees its earlier days
+        baseline = state['daily']['last_alerted'] ||
+                   [(today - 2).to_s, window_start[0, 10]].min
         fresh = exc.select { |d| d > baseline }
         if fresh.any?
           peak = fresh.max_by { |d| means[d] }
@@ -281,7 +290,11 @@ module Dust
 
     def limit_title(species, period, value, count, allowed)
       limit = LIMITS[species][period][:limit]
-      if period == :annual
+      if period == :daily && LIMITS[species][:daily][:in_force] == false
+        format('%s daily mean over %g µg/m³ at Hawcliffe Rd: %.0f µg/m³ — %s such day this year ' \
+               '(EU 2030 daily limit, not in force in the UK; %d permitted)',
+               LABELS[species], limit, value, ordinal(count), allowed)
+      elsif period == :annual
         format('%s year-to-date mean over EU annual limit at Hawcliffe Rd: %.1f µg/m³ (limit %g)',
                LABELS[species], value, limit)
       else
@@ -338,11 +351,13 @@ module Dust
         lines << ''
       end
       unless limit_titles.empty?
-        lines << '## Over EU legal limits'
+        lines << '## Over limits'
         limit_titles.each { |t| lines << "- #{t}" }
         lines << ''
-        lines << '_Limits are the EU values currently in force (Directive 2008/50/EC, carried ' \
-                 'by the 2024/2881 recast until 2030 — see the README for what tightens then)._'
+        lines << '_Annual and hourly limits are the values in force in the UK (Air Quality Standards ' \
+                 'Regulations 2010, same as EU 2008/50/EC). The PM2.5 daily limit is the EU 2030 value, ' \
+                 'not in force in the UK; it is used here as an early warning. Sensor readings are ' \
+                 'indicative, not reference-grade._'
         lines << ''
       end
       unless problems.empty?
@@ -664,7 +679,10 @@ module Dust
         end
       end
 
-      noteworthy = episodes.any? || limit_titles.any? || problems.any?
+      # Only limit breaches open an issue (18 Dec 2026). Episodes and data
+      # problems are still evaluated, deduped via state, logged, and included
+      # as context when a breach digest is posted.
+      noteworthy = limit_titles.any?
       puts "digest #{from_day}..#{to_day}: #{episodes.size} episode(s), " \
            "#{limit_titles.size} limit event(s), #{problems.size} data problem(s)"
       if noteworthy

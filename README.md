@@ -1,12 +1,14 @@
 # dust
 
 Monitors air quality at **Hawcliffe Rd., Mountsorrel** (Leicestershire, UK) and posts
-a **daily digest** when something noteworthy happened: PM2.5 at the station was
-*unusually elevated compared to its neighbours*, it went *over the EU legal limits*,
-or its data looks broken. Data comes from Leicestershire County Council's public
+a **daily digest** only when PM2.5 at the station *goes over a limit*: a daily mean
+above 25 µg/m³, or a year-to-date mean above the annual limit. Data comes from
+Leicestershire County Council's public
 [EarthSense portal](https://portal.earthsense.co.uk/LeicestershireCCPublic); the
 monitor runs unattended on GitHub Actions and notifies by opening a GitHub Issue on
-this repo. Quiet days produce nothing — a notification always means something.
+this repo. Every other day produces nothing, so a notification always means a breach.
+Elevation against neighbouring stations and data problems are still evaluated and
+logged, and are included as context when a breach digest is posted.
 
 ## How it works
 
@@ -18,8 +20,9 @@ Every morning at 06:15 UTC the workflow:
    channels), and appends them to the archive in `history/` (complete hourly data back to March
    2021; missed runs self-heal).
 3. Evaluates the previous UTC day (or days, after an outage) against the rules below.
-4. If anything is noteworthy, opens a single digest issue with only the sections that
-   occurred plus a table of every station's daily means; commits updated data either way.
+4. If a limit was breached, opens a single digest issue with the breach, any elevation
+   episodes and data problems from the same period, and a table of every station's daily
+   means; commits updated data either way.
 
 Implausible readings (negative, NO₂ > 1,000 µg/m³, PM2.5 > 500 µg/m³) are excluded
 from evaluation and *reported as data problems* — the Hawcliffe PM2.5 sensor once
@@ -27,9 +30,23 @@ spent weeks in 2025 claiming up to 2,813 µg/m³. Raw values stay in the archive
 
 ### Digest triggers
 
-Alerting covers **PM2.5 only** (see "Why NO₂ isn't alerted" below).
+Alerting covers **PM2.5 only** (see "Why NO₂ isn't alerted" below). Since 18 December
+2026 **only a limit breach opens an issue**. Before that, elevation episodes and data
+problems opened issues on their own, but in practice these were short evening spikes of
+10–27 µg/m³ and sensor outages, so they now appear only as context in a breach digest.
 
-**Elevated vs the other stations** — a run of ≥ 2 consecutive hours where Hawcliffe
+**Over a limit** (opens an issue), with year-to-date tallies recomputed from the archive:
+
+| Species | Period | Limit | Status |
+|---|---|---|---|
+| PM2.5 | daily mean (days with ≥ 18 of 24 hours) | 25 µg/m³ | EU 2030 value, **not in force in the UK**, used as an early warning |
+| PM2.5 | calendar year mean | 25 µg/m³ | in force (Air Quality Standards Regulations 2010) |
+
+The daily value is used because the in-force annual limit would in practice never fire:
+Hawcliffe's annual mean has been about 7 µg/m³ since 2021. Between 2021 and 2026 it had
+0–11 days a year with a daily mean over 25. Issue titles say the daily limit isn't UK law.
+
+**Elevated vs the other stations** (context only) — a run of ≥ 2 consecutive hours where Hawcliffe
 is far above the average of the other stations (threshold calibrated on 5 weeks of
 real data):
 
@@ -37,15 +54,7 @@ real data):
 |---|---|
 | PM2.5 | ≥ 1.5× the others' mean **and** ≥ 5 µg/m³ above it |
 
-**Over the EU legal limits** — the values currently in force (Directive 2008/50/EC,
-carried by the 2024 recast until 2030), with year-to-date tallies recomputed from
-the archive:
-
-| Species | Period | Limit |
-|---|---|---|
-| PM2.5 | calendar year mean | 25 µg/m³ |
-
-**Data problems** — a day where Hawcliffe reported fewer than 18 of 24 hourly PM2.5
+**Data problems** (context only) — a day where Hawcliffe reported fewer than 18 of 24 hourly PM2.5
 values, or where implausible readings had to be filtered.
 
 ### Why NO₂ isn't alerted
@@ -94,8 +103,9 @@ the Environmental Targets (Fine Particulate Matter) (England) Regulations 2023 �
 an interim **12 µg/m³ annual mean by 2028** and **10 µg/m³ by 2040**, reaching
 the EU's 2030 number a decade later. There are currently no plans to tighten the
 NO₂ limits. The monitor therefore alerts against the limits in force in the UK
-today; the 2030 values serve as a health-based benchmark, not a UK compliance
-claim.
+today, with one exception: the 2030 PM2.5 daily value is alerted as an early warning
+(see "Digest triggers"). The 2030 values serve as a health-based benchmark, not a UK
+compliance claim.
 
 ## Findings so far
 

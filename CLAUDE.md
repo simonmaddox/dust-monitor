@@ -59,9 +59,14 @@ the self-healing fetch window (42h) re-covers anything discarded.
   LCC highways depot car park; its siting doesn't meet NO₂ deployment guidelines)
   — NO₂ is still archived as a combustion tracer for analysis, and `LIMITS`
   keeps a dormant `no2` entry (documented values + machinery tests). `LIMITS`
-  holds the currently-in-force EU values — the stricter 2030 values are in a
-  comment above it and in the README, and the dormant `:daily` machinery in
-  `Limits.check` is tested and ready for that switchover.
+  holds the in-force values, with one exception: PM2.5 `:daily` (25 µg/m³) is
+  the EU 2030 value, marked `in_force: false` and labelled as not UK law in
+  alerts. It's the practical breach signal, since the annual mean runs ~7
+  against 25. The other 2030 values are in a comment above `LIMITS` and in
+  the README.
+- **Only a limit event opens an issue** (since 2026-12-18). Elevation episodes
+  and data problems are still evaluated and logged; they appear as context
+  sections only when a breach digest is posted.
 
 ## Context that shapes decisions
 

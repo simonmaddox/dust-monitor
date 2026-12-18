@@ -252,15 +252,9 @@ class MonitorTest < Minitest::Test
     Dir.mktmpdir do |dir|
       collector = Collector.new
       run_monitor(dir, collector)
-      # digest still fires (fixture day has only 11/24 PM2.5 hours = data problem)
-      assert_equal 1, collector.alerts.size
-      title, body = collector.alerts.first
-      assert_equal 'Air quality digest — Hawcliffe Rd, Tue 23 Jun 2026', title
-      refute_includes body, '## Elevated vs other stations'
-      refute_includes body, '## Over EU legal limits'
-      refute_includes body, 'NO₂'
-      assert_includes body, '## Data problems'
-      assert_includes body, '| Station | PM2.5 |'
+      # fixture day has only 11/24 PM2.5 hours (a data problem) and no PM2.5
+      # breach: since 18 Dec 2026 only limit breaches open an issue
+      assert_empty collector.alerts
 
       state = JSON.parse(File.read(File.join(dir, 'state.json')))
       assert_nil state['no2']
@@ -280,19 +274,15 @@ class MonitorTest < Minitest::Test
 
       # second run the same morning: already digested, nothing new
       run_monitor(dir, collector)
-      assert_equal 1, collector.alerts.size
+      assert_empty collector.alerts
     end
   end
 
-  def test_pm25_spike_day_still_alerts
+  def test_pm25_elevation_without_breach_posts_nothing_but_advances_state
     Dir.mktmpdir do |dir|
       collector = Collector.new
       run_monitor(dir, collector, pm25_spike_series)
-      assert_equal 1, collector.alerts.size
-      body = collector.alerts.first[1]
-      assert_includes body, '## Elevated vs other stations'
-      assert_includes body, 'PM2.5'
-      assert_includes body, 'peak **14.5 µg/m³**'
+      assert_empty collector.alerts
       state = JSON.parse(File.read(File.join(dir, 'state.json')))
       assert_equal '2026-06-23T18:00:00Z', state['pm25']['since']
     end
@@ -325,12 +315,37 @@ class MonitorTest < Minitest::Test
       monitor = Dust::Monitor.new(client: FakeClient.new(STATIONS, series),
                                   archive: Dust::Archive.new(File.join(dir, 'history')),
                                   notifiers: [collector], now: NOW, root: dir)
+      out, = capture_io { monitor.run }
+      assert_empty collector.alerts # a data problem alone doesn't open an issue
+      assert_includes out, '0 episode(s), 0 limit event(s), 2 data problem(s)'
+    end
+  end
+
+  def test_daily_mean_over_25_opens_issue_with_context
+    Dir.mktmpdir do |dir|
+      collector = Collector.new
+      hours = (0..23).map { |h| format('2026-06-23T%02d:00:00+00:00', h) }
+      haw = hours.each_with_index.to_h { |t, i| [t, [10.0, i < 20 ? 30.0 : 18.0]] } # mean 28.0
+      series = { 682 => haw,
+                 856 => hours.to_h { |t| [t, [10.0, 26.0]] }, # regional: no elevation episode
+                 616 => hours.to_h { |t| [t, [10.0, 24.0]] } }
+      monitor = Dust::Monitor.new(client: FakeClient.new(STATIONS, series),
+                                  archive: Dust::Archive.new(File.join(dir, 'history')),
+                                  notifiers: [collector], now: NOW, root: dir)
       capture_io { monitor.run }
       assert_equal 1, collector.alerts.size
-      body = collector.alerts.first[1]
-      assert_includes body, '## Data problems'
-      assert_includes body, 'implausible'
-      refute_includes body, '## Elevated vs other stations'
+      title, body = collector.alerts.first
+      assert_equal 'Air quality digest — Hawcliffe Rd, Tue 23 Jun 2026', title
+      assert_includes body, '## Over limits'
+      assert_includes body, 'PM2.5 daily mean over 25 µg/m³ at Hawcliffe Rd: 28 µg/m³'
+      assert_includes body, '| Hawcliffe Rd., Mountsorrel | 28.0 |'
+      state = JSON.parse(File.read(File.join(dir, 'state.json')))
+      assert_equal '2026-06-23', state['limits']['pm25']['daily']['last_alerted']
+
+      Dust::Monitor.new(client: FakeClient.new(STATIONS, series),
+                        archive: Dust::Archive.new(File.join(dir, 'history')),
+                        notifiers: [collector], now: NOW + 86_400, root: dir).tap { |m| capture_io { m.run } }
+      assert_equal 1, collector.alerts.size # not re-reported next day
     end
   end
 
@@ -472,6 +487,12 @@ class LimitAlertsTest < Minitest::Test
                  Dust::Alerts.limit_title('no2', :hourly, 235.58, 19, 18)
   end
 
+  def test_daily_limit_title_flags_not_in_force
+    assert_equal 'PM2.5 daily mean over 25 µg/m³ at Hawcliffe Rd: 31 µg/m³ — 3rd such day this year ' \
+                 '(EU 2030 daily limit, not in force in the UK; 18 permitted)',
+                 Dust::Alerts.limit_title('pm25', :daily, 31.2, 3, 18)
+  end
+
   def test_annual_limit_title
     assert_equal 'PM2.5 year-to-date mean over EU annual limit at Hawcliffe Rd: 26.4 µg/m³ (limit 25)',
                  Dust::Alerts.limit_title('pm25', :annual, 26.41, nil, nil)
@@ -524,6 +545,19 @@ class LimitsCheckTest < Minitest::Test
     _, again = Dust::Limits.check('no2', day_hours.merge(today_hours), state,
                                   window_start: W, today: TODAY, cfg: cfg)
     assert_nil again.find { |p, *_| p == :daily }
+  end
+
+  def test_daily_catch_up_after_outage_covers_report_period
+    # digest catching up from 29 Jun (window starts 6h before) on 3 Jul
+    day_hours = (0..23).to_h { |i| [format('2026-06-30T%02d:00:00Z', i), 60.0] }
+    older = (0..23).to_h { |i| [format('2026-06-27T%02d:00:00Z', i), 60.0] } # before the period
+    cfg = { daily: { limit: 50.0, allowed: 18 } }
+    _, alerts = Dust::Limits.check('no2', day_hours.merge(older), nil,
+                                   window_start: '2026-06-28T18:00:00Z', today: TODAY, cfg: cfg)
+    daily = alerts.find { |p, *_| p == :daily }
+    refute_nil daily
+    assert_equal ['2026-06-30'], daily[1]
+    assert_equal 2, daily[3] # YTD count still includes 27 Jun
   end
 
   def test_annual_crossing_alerts_once_per_year
@@ -629,8 +663,9 @@ class DigestFormatTest < Minitest::Test
     body = Dust::Alerts.digest_body(episodes, limit_titles, problems, day_means, aliases)
     assert_includes body, '## Elevated vs other stations'
     assert_includes body, '**PM2.5** 23 Jun 19:00–23 Jun 21:00: peak **14.5 µg/m³** vs 3.0 across the other stations (4.8×)'
-    assert_includes body, '## Over EU legal limits'
+    assert_includes body, '## Over limits'
     assert_includes body, 'year-to-date mean'
+    assert_includes body, 'not in force in the UK'
     assert_includes body, '## Data problems'
     assert_includes body, '## Daily means (µg/m³)'
     assert_includes body, '| Station | PM2.5 |'
@@ -643,7 +678,7 @@ class DigestFormatTest < Minitest::Test
                   ongoing: true, peak: 22.0, others_mean: 5.5 }]
     body = Dust::Alerts.digest_body(episodes, [], [], {}, {})
     assert_includes body, '(ongoing)'
-    refute_includes body, '## Over EU legal limits'
+    refute_includes body, '## Over limits'
     refute_includes body, '## Data problems'
   end
 end
@@ -659,7 +694,10 @@ class ConstantsTest < Minitest::Test
     # documented in-force values and to exercise the hourly-limit machinery.
     assert_equal({ hourly: { limit: 200.0, allowed: 18 }, annual: { limit: 40.0 } },
                  Dust::LIMITS['no2'])
-    assert_equal({ annual: { limit: 25.0 } }, Dust::LIMITS['pm25'])
+    # daily: the EU 2030 value, alerted early as the only realistic breach
+    # signal (annual mean runs ~7 against 25) — titled as not in force.
+    assert_equal({ daily: { limit: 25.0, allowed: 18, in_force: false }, annual: { limit: 25.0 } },
+                 Dust::LIMITS['pm25'])
   end
 
   def test_archived_species
